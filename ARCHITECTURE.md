@@ -68,6 +68,7 @@
 ```
 
 文字起こしは外部 CLI `transcribe-audio` をローカルで実行する．実体は `transcription-tool` が所有し，`vocabulary.yml` を渡した場合は canonical 語を初期プロンプトへ注入する．
+`build_material.py` は人間メモのフロントマターを行単位で区切る．フロントマターが空でも，本文中の水平線はそのまま残す．
 固有名詞校閲・構造化・リンク整理は `blog-private` 側の Claude Subagent が担当する．
 旧来の Evernote／ENEX 経路は非推奨とする．`parse_enex.py` は既存素材の変換用に残置する．
 `generate_prompts.py` による Evernote AI 連携も 2026-06-12 に廃止した．

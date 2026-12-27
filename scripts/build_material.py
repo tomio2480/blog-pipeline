@@ -39,7 +39,10 @@ SECTION_RAW_TRANSCRIPTION = "## 🗣️ 生の文字起こし"
 STATE_TRANSCRIBED = "transcribed"
 STATE_ABSENT = "absent"
 _DATE_PREFIX_PATTERN = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:-|$)")
-_FRONTMATTER_PATTERN = re.compile(r"^---\s*\n(.*?)\n---\s*\n?(.*)\Z", re.DOTALL)
+_FRONTMATTER_PATTERN = re.compile(
+    r"\A---[ \t]*\r?\n(.*?)^---[ \t]*(?:\r?\n|\Z)(.*)\Z",
+    re.MULTILINE | re.DOTALL,
+)
 
 
 @dataclass
