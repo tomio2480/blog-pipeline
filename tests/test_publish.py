@@ -1279,18 +1279,30 @@ def test_render_image_figure_fid_with_caption() -> None:
         fid="f:id:u:20260621120000:image",
     )
     assert html_out == (
-        "<figure>\n"
-        "[f:id:u:20260621120000:image:alt=代替テキスト]\n"
-        "<figcaption>図の説明</figcaption>\n"
-        "</figure>"
+        '<figure class="figure-image figure-image-fotolife" title="図の説明">'
+        "[f:id:u:20260621120000:plain:alt=代替テキスト]"
+        "<figcaption>図の説明</figcaption></figure>"
     )
 
 
-def test_render_image_figure_fid_without_caption_still_wraps_figure() -> None:
+def test_render_image_figure_fid_without_caption_is_bare_notation() -> None:
     html_out = render_image_figure(alt="代替", fid="f:id:u:1:image")
-    assert html_out == (
-        "<figure>\n[f:id:u:1:image:alt=代替]\n</figure>"
-    )
+    assert html_out == "[f:id:u:1:plain:alt=代替]"
+
+
+def test_render_image_figure_escapes_quotes_in_title() -> None:
+    html_out = render_image_figure(alt="代替", caption='A "B"', fid="f:id:u:1:image")
+    assert 'title="A &quot;B&quot;"' in html_out
+
+
+def test_render_image_figure_replaces_only_trailing_size() -> None:
+    html_out = render_image_figure(alt="代替", fid="f:id:image:1j:image")
+    assert html_out == "[f:id:image:1j:plain:alt=代替]"
+
+
+def test_render_image_figure_external_without_caption_is_bare_img() -> None:
+    html_out = render_image_figure(alt="代替", src="https://e/a.png")
+    assert html_out == '<img src="https://e/a.png" alt="代替">'
 
 
 def test_render_image_figure_external_uses_img_and_escapes() -> None:
@@ -1300,10 +1312,9 @@ def test_render_image_figure_external_uses_img_and_escapes() -> None:
         src="https://example.com/a.png?x=1&y=2",
     )
     assert html_out == (
-        "<figure>\n"
-        '<img src="https://example.com/a.png?x=1&amp;y=2" alt="A &amp; B">\n'
-        "<figcaption>&lt;b&gt;注&lt;/b&gt;</figcaption>\n"
-        "</figure>"
+        '<figure class="figure-image figure-image-fotolife" title="&lt;b&gt;注&lt;/b&gt;">'
+        '<img src="https://example.com/a.png?x=1&amp;y=2" alt="A &amp; B">'
+        "<figcaption>&lt;b&gt;注&lt;/b&gt;</figcaption></figure>"
     )
 
 
@@ -1341,7 +1352,10 @@ def test_transform_body_images_local_uploads_and_replaces(tmp_path: Path) -> Non
     body = '前文\n\n![代替](assets/a.png "説明")\n\n後文\n'
     out = transform_body_images(body, base_dir=tmp_path, upload_fn=fake_upload)
     assert calls == [tmp_path / "assets/a.png"]
-    assert "<figure>\n[f:id:u:111:image:alt=代替]\n<figcaption>説明</figcaption>\n</figure>" in out
+    assert (
+        '<figure class="figure-image figure-image-fotolife" title="説明">'
+        "[f:id:u:111:plain:alt=代替]<figcaption>説明</figcaption></figure>"
+    ) in out
     assert "前文" in out and "後文" in out
     assert "![代替]" not in out
 
@@ -1350,7 +1364,7 @@ def test_transform_body_images_local_without_caption(tmp_path: Path) -> None:
     out = transform_body_images(
         "![代替](a.png)\n", base_dir=tmp_path, upload_fn=lambda p: "f:id:u:1:image"
     )
-    assert out == "<figure>\n[f:id:u:1:image:alt=代替]\n</figure>\n"
+    assert out == "[f:id:u:1:plain:alt=代替]\n"
 
 
 def test_transform_body_images_external_not_uploaded(tmp_path: Path) -> None:
@@ -1381,9 +1395,9 @@ def test_transform_body_images_multiple_mixed(tmp_path: Path) -> None:
     )
     out = transform_body_images(body, base_dir=tmp_path, upload_fn=fake_upload)
     assert calls == [tmp_path / "local1.png", tmp_path / "sub/local2.png"]
-    assert "[f:id:u:1:image:alt=一]" in out
+    assert "[f:id:u:1:plain:alt=一]" in out
     assert '<img src="https://example.com/x.png" alt="二">' in out
-    assert "[f:id:u:2:image:alt=三]" in out
+    assert "[f:id:u:2:plain:alt=三]" in out
     assert "<figcaption>三の説明</figcaption>" in out
 
 
@@ -1409,7 +1423,7 @@ def test_transform_body_images_handles_parens_in_path(tmp_path: Path) -> None:
         "![代替](assets/image(1).png)\n", base_dir=tmp_path, upload_fn=fake_upload
     )
     assert calls == [tmp_path / "assets/image(1).png"]
-    assert out == "<figure>\n[f:id:u:1:image:alt=代替]\n</figure>\n"
+    assert out == "[f:id:u:1:plain:alt=代替]\n"
 
 
 def test_transform_body_images_normalizes_backslash_path(tmp_path: Path) -> None:
@@ -1424,7 +1438,7 @@ def test_transform_body_images_normalizes_backslash_path(tmp_path: Path) -> None
         "![代替](assets\\sub\\a.png)\n", base_dir=tmp_path, upload_fn=fake_upload
     )
     assert calls == [tmp_path / "assets" / "sub" / "a.png"]
-    assert out == "<figure>\n[f:id:u:1:image:alt=代替]\n</figure>\n"
+    assert out == "[f:id:u:1:plain:alt=代替]\n"
 
 
 def test_transform_body_images_decodes_percent_encoded_path(tmp_path: Path) -> None:
@@ -1441,7 +1455,7 @@ def test_transform_body_images_decodes_percent_encoded_path(tmp_path: Path) -> N
         upload_fn=fake_upload,
     )
     assert calls == [tmp_path / "assets" / "sub" / "図 1.png"]
-    assert out == "<figure>\n[f:id:u:1:image:alt=代替]\n</figure>\n"
+    assert out == "[f:id:u:1:plain:alt=代替]\n"
 
 
 def test_transform_body_images_rejects_percent_encoded_traversal(
@@ -1526,7 +1540,7 @@ def test_publish_draft_embeds_local_image(
     publish.publish_draft(draft, "u", "b", "k")
 
     body_xml = sent["body"].decode("utf-8")
-    assert "f:id:u:999:image:alt=代替" in body_xml
+    assert "f:id:u:999:plain:alt=代替" in body_xml
     assert "figcaption" in body_xml
     assert 'hatena_entry_id: "555"' in draft.read_text(encoding="utf-8")
 

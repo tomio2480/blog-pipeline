@@ -18,7 +18,8 @@
   コレクションフィードは結果整合で取りこぼすため，破壊的判断の根拠にしない．
 - 送信前に本文の Markdown 画像記法 `![alt](path "caption")` を処理する．
   ローカル相対パスはフォトライフへアップロードし f:id 記法へ，外部 URL は `<img>` へ，
-  いずれも `<figure>` / `<figcaption>` で包む．alt は a11y 必須で欠落はエラーとする．
+  caption があれば，はてなの画像挿入モーダルと同じ `<figure>` で包む．
+  alt は a11y 必須で欠落はエラーとする．
 - 環境変数（HATENA_USERNAME / HATENA_BLOG_ID / HATENA_API_KEY）は
   `--env-file`（既定: `.env`）から読み込む．
   環境変数に既に設定済みの場合はそちらを優先する（os.environ 優先）．
@@ -771,11 +772,14 @@ def render_image_figure(
     fid: str | None = None,
     src: str | None = None,
 ) -> str:
-    """画像 1 件分の `<figure>` ブロックを生成する．
+    """画像 1 件分の記法を，はてなの画像挿入モーダルと同じ形で生成する．
 
     `fid`（フォトライフの f:id 記法）か `src`（外部 URL）のどちらか一方を渡す．
-    `fid` のときは `[f:id:...:image:alt=...]`，`src` のときは `<img>` を出力する．
-    `caption` があれば `<figcaption>` を付ける．caption が無くても `<figure>` で包む．
+    `fid` のときは `[f:id:...:plain:alt=...]`，`src` のときは `<img>` を出力する．
+    フォトライフが返す末尾の `:image` は，モーダルに合わせて `:plain` へ替える．
+    `caption` があれば専用 class 付きの `<figure>` で包み，1 行にまとめる．
+    ブログのデザインは，この class を使ってキャプションの見た目を決めている．
+    `caption` が無ければ `<figure>` で包まず，画像の記法だけを返す．
 
     alt はアクセシビリティ上の必須項目とし，空・空白のみは `ValueError`．
     f:id 記法の alt オプションはコロン（:）と閉じ括弧（]）を区切りに使うため，
@@ -788,22 +792,25 @@ def render_image_figure(
             "render_image_figure には fid と src のどちらか一方のみ指定してください．"
         )
 
-    lines = ["<figure>"]
+    image = ""
     if fid is not None:
         if "]" in alt or ":" in alt:
             raise ValueError(
                 "f:id 記法の alt にコロン（:）と閉じ括弧（]）は使えません: "
                 f"{alt!r}"
             )
-        lines.append(f"[{fid}:alt={alt}]")
+        image = f"[{fid.removesuffix(':image').removesuffix(':plain')}:plain:alt={alt}]"
     elif src is not None:
         src_esc = html.escape(src, quote=True)
         alt_esc = html.escape(alt, quote=True)
-        lines.append(f'<img src="{src_esc}" alt="{alt_esc}">')
-    if caption:
-        lines.append(f"<figcaption>{html.escape(caption)}</figcaption>")
-    lines.append("</figure>")
-    return "\n".join(lines)
+        image = f'<img src="{src_esc}" alt="{alt_esc}">'
+    if not caption:
+        return image
+    caption_esc = html.escape(caption, quote=True)
+    return (
+        f'<figure class="figure-image figure-image-fotolife" title="{caption_esc}">'
+        f"{image}<figcaption>{caption_esc}</figcaption></figure>"
+    )
 
 
 def _split_body_blocks(body: str) -> list[str]:
@@ -994,7 +1001,7 @@ def transform_body_images(
     base_dir: Path,
     upload_fn: Callable[[Path], str],
 ) -> str:
-    """本文の Markdown 画像記法を `<figure>` へ置換する（本文確定前処理）．
+    """本文の Markdown 画像記法をはてなの画像の形へ置換する（本文確定前処理）．
 
     ローカル相対パスの画像は `base_dir` 起点で解決し，`upload_fn` でフォトライフへ
     アップロードして f:id 記法へ置換する．外部 URL 画像はアップロードせず `<img>` で
@@ -1137,7 +1144,7 @@ def publish_draft(
     # `hatena_more: false` で記事ごとに無効化できる．
     body = transform_hatena_body(body, insert_more=_more_enabled(fm))
 
-    # 本文確定前処理: 本文中の Markdown 画像をフォトライフへ上げ figure へ置換する．
+    # 本文確定前処理: 本文中の Markdown 画像をフォトライフへ上げ，はてなの形へ置換する．
     # 送信が確定したドラフトに対してのみ実行し，抑止・スキップ時の無駄な通信を避ける．
     # バッチ処理でどのドラフトが原因か特定できるよう，失敗はパス付きで再送出する．
     try:
