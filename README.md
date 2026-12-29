@@ -28,7 +28,7 @@
 
 個人化版の推奨構造を図 1 に示す．
 
-```
+```text
 個人化版/
 ├─ prompts/        prompt-maker の出力（非推奨．設計経緯の参照用）
 ├─ materials/      build_material.py の生成物（raw/）と校正後（corrected/）
