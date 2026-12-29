@@ -24,6 +24,7 @@ from publish import (
     build_member_url,
     build_title_index,
     build_wsse_header,
+    collect_image_alts,
     decide_publish_method,
     detect_image_content_type,
     entry_exists,
@@ -687,6 +688,109 @@ def test_verify_entries_false_on_http_error(
     monkeypatch.setattr(publish, "entry_exists", boom)
     p = _draft_with_id(tmp_path, "123")
     assert publish.verify_entries([p], "u", "b", "k") is False
+
+
+# ---------- check_remote_alts（fetch_entry_content をモック） ----------
+
+
+def test_check_remote_alts_true_when_all_images_have_alt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """はてな側の画像がすべて alt を持てば True を返し，枚数を示す．"""
+    monkeypatch.setattr(
+        publish,
+        "fetch_entry_content",
+        lambda u, b, k, i: "[f:id:u:20260101000000p:plain:alt=図]\n",
+    )
+    p = _draft_with_id(tmp_path, "123")
+    assert publish.check_remote_alts([p], "u", "b", "k") is True
+    assert "1 枚" in capsys.readouterr().out
+
+
+def test_check_remote_alts_false_when_alt_is_missing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """編集画面で足した alt なしの画像を見つけて False を返す．"""
+    monkeypatch.setattr(
+        publish,
+        "fetch_entry_content",
+        lambda u, b, k, i: "[f:id:u:1p:plain:alt=図]\n\n[f:id:u:2p:plain]\n",
+    )
+    p = _draft_with_id(tmp_path, "123")
+    assert publish.check_remote_alts([p], "u", "b", "k") is False
+    err = capsys.readouterr().err
+    assert "2 枚中 1 枚" in err
+    assert "[f:id:u:2p:plain]" in err
+
+
+def test_check_remote_alts_missing_id_is_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ID が無ければ確かめられないため，成功とはみなさない．"""
+
+    def boom(u: str, b: str, k: str, i: str) -> str:
+        raise AssertionError("ID なしで取得してはならない")
+
+    monkeypatch.setattr(publish, "fetch_entry_content", boom)
+    p = _draft_with_id(tmp_path, "")
+    assert publish.check_remote_alts([p], "u", "b", "k") is False
+
+
+def test_check_remote_alts_continues_after_http_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """1 件の取得に失敗しても，残りの記事を最後まで確かめる．"""
+
+    def fake(u: str, b: str, k: str, i: str) -> str:
+        if i == "1":
+            raise urllib.error.HTTPError("url", 404, "Not Found", {}, io.BytesIO(b""))
+        return "画像のない本文\n"
+
+    monkeypatch.setattr(publish, "fetch_entry_content", fake)
+    paths = [_draft_with_id(tmp_path, "1"), _draft_with_id(tmp_path, "2")]
+    assert publish.check_remote_alts(paths, "u", "b", "k") is False
+    captured = capsys.readouterr()
+    assert "404" in captured.err
+    assert "0 枚" in captured.out
+
+
+def test_fetch_entry_content_gets_member_and_returns_body(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """メンバー URI を GET し，本文を返す．"""
+    seen: list[tuple[str, str]] = []
+
+    class _Resp(_FakeResp):
+        def read(self) -> bytes:
+            return (
+                '<entry xmlns="http://www.w3.org/2005/Atom">'
+                '<content type="text/x-markdown">本文 &lt;img&gt;</content></entry>'
+            ).encode()
+
+    def fake_urlopen(req, timeout: int = 30) -> _Resp:  # noqa: ANN001
+        seen.append((req.get_method(), req.full_url))
+        return _Resp()
+
+    monkeypatch.setattr(publish.urllib.request, "urlopen", fake_urlopen)
+    assert publish.fetch_entry_content("u", "b", "k", "123") == "本文 <img>"
+    assert seen == [("GET", build_member_url("u", "b", "123"))]
+
+
+def test_fetch_entry_content_rejects_invalid_id_without_network(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def boom(req: object, timeout: int = 30) -> _FakeResp:
+        raise AssertionError("urlopen は呼ばれてはならない")
+
+    monkeypatch.setattr(publish.urllib.request, "urlopen", boom)
+    with pytest.raises(ValueError):
+        publish.fetch_entry_content("u", "b", "k", "１２３")
 
 
 # ---------- parse_frontmatter（categories 配列） ----------
@@ -1409,6 +1513,101 @@ def test_transform_body_images_missing_alt_raises_before_upload(
 
     with pytest.raises(ValueError):
         transform_body_images("![](a.png)\n", base_dir=tmp_path, upload_fn=boom)
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        "[f:id:u:20260101000000p:plain]",
+        "[f:id:u:20260101000000p:plain:alt=]",
+        "[f:id:u:20260101000000p:image:w300:alt=　]",
+        '<img src="https://example.com/a.png">',
+        '<img src="https://example.com/a.png" alt="">',
+        '<IMG title="alt=x" data-alt="y"\n src="https://example.com/a.png" />',
+    ],
+)
+def test_transform_body_images_raw_notation_without_alt_raises_before_upload(
+    tmp_path: Path, image: str
+) -> None:
+    """手書きの f:id 記法と `<img>` も，alt が無ければ 1 枚も上げずに止める．"""
+
+    def boom(path: Path) -> str:
+        raise AssertionError("alt 欠落時はアップロードしてはならない")
+
+    with pytest.raises(ValueError) as excinfo:
+        transform_body_images(
+            f"![代替](a.png)\n\n{image}\n", base_dir=tmp_path, upload_fn=boom
+        )
+    assert "alt" in str(excinfo.value)
+    assert image[:12] in str(excinfo.value)
+
+
+def test_transform_body_images_reports_every_image_without_alt(
+    tmp_path: Path,
+) -> None:
+    """alt の無い画像が複数あれば，1 回のエラーで全部を示す．"""
+    body = '[f:id:u:20260101000000p:plain]\n\n![](b.png)\n\n<img src="c.png">\n'
+    with pytest.raises(ValueError) as excinfo:
+        transform_body_images(
+            body, base_dir=tmp_path, upload_fn=lambda p: "f:id:u:1:image"
+        )
+    message = str(excinfo.value)
+    assert "3 枚" in message
+    assert "20260101000000p" in message
+    assert "b.png" in message
+    assert "c.png" in message
+
+
+def test_transform_body_images_raw_notation_with_alt_unchanged(
+    tmp_path: Path,
+) -> None:
+    """alt のある手書きの記法は，そのまま通す．"""
+    body = (
+        "[f:id:u:20260101000000p:plain:alt=会場の写真]\n\n"
+        "<img src='https://example.com/a.png' alt='a > b の図'>\n"
+    )
+    out = transform_body_images(
+        body, base_dir=tmp_path, upload_fn=lambda p: "f:id:u:1:image"
+    )
+    assert out == body
+
+
+# ---------- collect_image_alts ----------
+
+
+def test_collect_image_alts_lists_every_notation_in_order() -> None:
+    body = (
+        "[f:id:u:20260101000000p:plain:alt=一]\n\n"
+        "![二](a_(1).png \"説明\")\n\n"
+        '<img alt="三 &amp; 四" src="b.png">\n\n'
+        "![][ref]\n"
+    )
+    assert [alt for _, alt in collect_image_alts(body)] == ["一", "二", "三 & 四", ""]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '```html\n<img src="a.png">\n\n[f:id:u:20260101000000p:plain]\n```\n',
+        '~~~\n<img src="a.png">\n~~~\n',
+        "`<img>` には alt が要る．\n",
+        "``[f:id:u:20260101000000p:plain]`` と書く．\n",
+        '<!-- <img src="a.png"> -->\n',
+        '<pre><code><img src="a.png"></code></pre>\n',
+        "[f:id:u] さんの記事．\n",
+        "[f:id:u:20260101000000f:movie]\n",
+        "[リンク](https://example.com/)\n",
+    ],
+)
+def test_collect_image_alts_ignores_non_images(body: str) -> None:
+    """コードやコメントの中の記法，利用者へのリンク，動画は画像に数えない．"""
+    assert collect_image_alts(body) == []
+
+
+def test_collect_image_alts_unclosed_backtick_does_not_hide_later_image() -> None:
+    """閉じ忘れたバッククォートが，次の段落以降の画像を隠さない．"""
+    body = '閉じ忘れ ` の段落．  \n　  \n<img src="a.png">\n\n別の ` の段落．\n'
+    assert len(collect_image_alts(body)) == 1
 
 
 def test_transform_body_images_handles_parens_in_path(tmp_path: Path) -> None:

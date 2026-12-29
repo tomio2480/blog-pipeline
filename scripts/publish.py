@@ -19,7 +19,9 @@
 - 送信前に本文の Markdown 画像記法 `![alt](path "caption")` を処理する．
   ローカル相対パスはフォトライフへアップロードし f:id 記法へ，外部 URL は `<img>` へ，
   caption があれば，はてなの画像挿入モーダルと同じ `<figure>` で包む．
-  alt は a11y 必須で欠落はエラーとする．
+  alt は a11y 必須で欠落はエラーとする．手書きの f:id 記法と `<img>` も対象とする．
+- はてなの編集画面で足した画像は送信時の検査を通らない．
+  公開前に `--check-alt` ではてな側の本文を取得し，alt の欠落を確かめる．
 - 環境変数（HATENA_USERNAME / HATENA_BLOG_ID / HATENA_API_KEY）は
   `--env-file`（既定: `.env`）から読み込む．
   環境変数に既に設定済みの場合はそちらを優先する（os.environ 優先）．
@@ -31,6 +33,7 @@
     python scripts/publish.py drafts/2026-05-07-my-article.md --env-file /path/to/.env
     python scripts/publish.py drafts/*.md --sync     # ID 回収のみ（送信しない）
     python scripts/publish.py drafts/*.md --verify   # ID の実在をメンバー GET で検証
+    python scripts/publish.py drafts/*.md --check-alt  # はてな側の画像の alt を確認
     python scripts/publish.py drafts/*.md --preview  # はてな整形後の本文を確認（送信しない）
     python scripts/publish.py drafts/new.md --force-new  # 重複抑止を無視して新規 POST
     python scripts/publish.py drafts/a.md --upload-map .upload_map.json  # 画像の再上げ抑止
@@ -58,6 +61,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from datetime import datetime, timezone
+from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 
@@ -107,6 +111,26 @@ _IMAGE_MD_PATTERN = re.compile(
     r"\(\s*(?P<target>[^\s]+)"
     r"(?:\s+\"(?P<caption_d>[^\"]*)\"|\s+'(?P<caption_s>[^']*)')?"
     r"\s*\)"
+)
+
+# alt の検査で，本文中の画像を記法によらず拾う正規表現（`collect_image_alts` を参照）．
+# 先頭の skip は，表示時に画像とならない範囲（コードフェンス・HTML コメント・
+# `<pre>`／`<code>`・インラインコード）を読み飛ばすための分岐である．
+# インラインコードは段落をまたがない．閉じ忘れが後続の画像を隠すのを防ぐ．
+_IMAGE_SCAN_PATTERN = re.compile(
+    r"""
+    (?P<skip>
+        ^[ ]{0,3}(?P<fence>`{3,}|~{3,})[^`\n]*\n
+            .*?(?:^[ ]{0,3}(?P=fence)[`~]*[ \t]*$|\Z)
+      | <!--.*?-->
+      | <(?P<tag>pre|code)\b[^>]*>.*?</(?P=tag)\s*>
+      | (?<!`)(?P<tick>`+)(?!`)(?:(?!\n\s*\n).)+?(?<!`)(?P=tick)(?!`)
+    )
+  | (?P<fotolife>\[f:id:[^:\]\s]+:[^:\]\s]+(?P<options>(?::[^\]\n]*)?)\])
+  | (?P<img><img\b(?:[^>"']|"[^"]*"|'[^']*')*>)
+  | !\[(?P<md_alt>[^\]]*)\](?:\([^)\n]*\)|\[[^\]\n]*\])
+    """,
+    re.VERBOSE | re.DOTALL | re.MULTILINE | re.IGNORECASE,
 )
 
 # 単独行の Markdown リンク `[テキスト](URL)` を検出する（行全体がリンクのときのみ）．
@@ -1016,6 +1040,42 @@ def transform_hatena_body(body: str, *, insert_more: bool = False) -> str:
     return "".join(parts) + "\n"
 
 
+class _ImgAltParser(HTMLParser):
+    """`<img>` タグ 1 つから alt 属性の値を取り出す（無ければ空文字列）．"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.alt: str = ""
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.alt = dict(attrs).get("alt") or ""
+
+
+def collect_image_alts(body: str) -> list[tuple[str, str]]:
+    """本文中の画像を出現順に `(記法, alt)` で返す．alt が無ければ空文字列とする．
+
+    対象は f:id 記法・`<img>`・Markdown の画像記法である．コードやコメントの中に
+    書かれた記法，利用者へのリンク（`[f:id:user]`），動画は画像に数えない．
+    """
+    images: list[tuple[str, str]] = []
+    for match in _IMAGE_SCAN_PATTERN.finditer(body):
+        if match.group("skip") is not None:
+            continue
+        if match.group("fotolife") is not None:
+            options = match.group("options").split(":")
+            if "movie" in options:
+                continue
+            alt = next((o[4:] for o in options if o.startswith("alt=")), "")
+        elif match.group("img") is not None:
+            parser = _ImgAltParser()
+            parser.feed(match.group("img"))
+            alt = parser.alt
+        else:
+            alt = match.group("md_alt")
+        images.append((match.group(0), alt.strip()))
+    return images
+
+
 def transform_body_images(
     body: str,
     *,
@@ -1028,9 +1088,15 @@ def transform_body_images(
     アップロードして f:id 記法へ置換する．外部 URL 画像はアップロードせず `<img>` で
     そのまま参照する．caption（Markdown のタイトル文字列）は `<figcaption>` にする．
 
-    alt は a11y 必須とし，欠落時は `ValueError`．ローカル画像はアップロード前に
-    alt を検証し，無駄な通信を避ける．
+    alt は a11y 必須とし，欠落時は `ValueError`．手書きの f:id 記法と `<img>` も
+    対象とする．1 枚目のアップロードより前に全画像を検証し，無駄な通信を避ける．
     """
+    missing = [image for image, alt in collect_image_alts(body) if not alt]
+    if missing:
+        raise ValueError(
+            f"alt（代替テキスト）の無い画像が {len(missing)} 枚あります．"
+            f"alt は必須です: {' / '.join(missing)}"
+        )
 
     def replace(match: re.Match[str]) -> str:
         alt = match.group("alt")
@@ -1409,6 +1475,77 @@ def verify_entries(
     return ok
 
 
+def fetch_entry_content(
+    username: str,
+    blog_id: str,
+    api_key: str,
+    entry_id: str,
+) -> str:
+    """メンバー URI を `GET` し，はてな側にある本文を返す（読み取りのみ）．
+
+    不正な `entry_id` は `entry_exists` と同じ理由で通信前に拒否する．
+    """
+    if not (entry_id.isascii() and entry_id.isdigit()):
+        raise ValueError(f"hatena_entry_id が不正です: {entry_id!r}")
+    req = urllib.request.Request(
+        build_member_url(username, blog_id, entry_id),
+        headers={"X-WSSE": build_wsse_header(username, api_key)},
+        method="GET",
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        root = ET.fromstring(resp.read())
+    return root.findtext(f"{{{ATOM_NS}}}content") or ""
+
+
+def check_remote_alts(
+    draft_paths: list[Path],
+    username: str,
+    blog_id: str,
+    api_key: str,
+) -> bool:
+    """はてな側の本文を取得し，alt の無い画像が無いかを確かめる（読み取りのみ）．
+
+    編集画面で足した画像は送信時の検査を通らないため，公開前の確認に使う．
+    1 件のエラーで中断せず，各ドラフトを最後まで確かめる．
+
+    alt の欠落・取得の失敗・`hatena_entry_id` 未設定が 1 件でもあれば `False` を
+    返す．ID が無い記事は確かめられないため，問題なしとは扱わない．
+    """
+    ok: bool = True
+    for path in draft_paths:
+        fm, _ = parse_frontmatter(path.read_text(encoding="utf-8"), source=str(path))
+        entry_id = fm.get("hatena_entry_id")
+        if not entry_id:
+            print(f"確認不可（ID なし）: {path}", file=sys.stderr)
+            ok = False
+            continue
+        try:
+            content = fetch_entry_content(username, blog_id, api_key, entry_id)
+        except urllib.error.HTTPError as exc:
+            print(
+                f"Error: HTTP {exc.code} {exc.reason}: {path} (id={entry_id})",
+                file=sys.stderr,
+            )
+            ok = False
+            continue
+        except urllib.error.URLError as exc:
+            print(f"Error: {exc.reason}: {path} (id={entry_id})", file=sys.stderr)
+            ok = False
+            continue
+        images = collect_image_alts(content)
+        missing = [image for image, alt in images if not alt]
+        if missing:
+            print(
+                f"alt なし: {path}: 画像 {len(images)} 枚中 {len(missing)} 枚: "
+                f"{' / '.join(missing)}",
+                file=sys.stderr,
+            )
+            ok = False
+        else:
+            print(f"OK（画像 {len(images)} 枚すべてに alt あり）: {path}")
+    return ok
+
+
 def _load_credentials(env_file: Path) -> tuple[str, str, str]:
     env_vars = load_env_file(env_file)
     username = get_env("HATENA_USERNAME", env_vars)
@@ -1444,6 +1581,11 @@ def main() -> None:
         help="送信せず，各ドラフトの hatena_entry_id をメンバー GET（200／404）で検証する",
     )
     parser.add_argument(
+        "--check-alt",
+        action="store_true",
+        help="送信せず，はてな側の本文を取得して alt の無い画像が無いかを確かめる",
+    )
+    parser.add_argument(
         "--force-new",
         action="store_true",
         help="正規化タイトル一致の既存下書きがあっても抑止せず，新規 POST を強行する",
@@ -1472,6 +1614,7 @@ def main() -> None:
         for name, on in (
             ("--sync", args.sync),
             ("--verify", args.verify),
+            ("--check-alt", args.check_alt),
             ("--list-categories", args.list_categories),
             ("--preview", args.preview),
         )
@@ -1529,6 +1672,11 @@ def main() -> None:
 
         if args.verify:
             if not verify_entries(args.draft_file, username, blog_id, api_key):
+                sys.exit(1)
+            return
+
+        if args.check_alt:
+            if not check_remote_alts(args.draft_file, username, blog_id, api_key):
                 sys.exit(1)
             return
 
