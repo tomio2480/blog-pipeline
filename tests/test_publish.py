@@ -1724,7 +1724,7 @@ def test_transform_hatena_body_inserts_more_before_first_heading() -> None:
     """insert_more で最初の h2 見出しの直前へ <!--more--> を挿入する．"""
     body = "導入本文．\n\n## 見出し\n\n節本文．"
     assert transform_hatena_body(body, insert_more=True) == (
-        "導入本文．  \n\n<!--more-->\n\n## 見出し\n\n節本文．  \n"
+        "導入本文．  \n\n　  \n\n<!--more-->\n\n## 見出し\n\n節本文．  \n"
     )
 
 
@@ -1738,8 +1738,61 @@ def test_transform_hatena_body_more_idempotent_when_present() -> None:
     """本文に既に <!--more--> があれば二重挿入しない（冪等）．"""
     body = "導入．\n\n<!--more-->\n\n## 見出し"
     assert transform_hatena_body(body, insert_more=True) == (
-        "導入．  \n\n<!--more-->\n\n## 見出し\n"
+        "導入．  \n\n　  \n\n<!--more-->\n\n## 見出し\n"
     )
+
+
+@pytest.mark.parametrize("before", ["段落．", "- 項目", "https://example.com/a", "> 引用", "```\ncode\n```"])
+@pytest.mark.parametrize("after", ["## 見出し", "次の段落．", "- 次の項目"])
+def test_transform_hatena_body_more_does_not_affect_spacer(
+    before: str, after: str
+) -> None:
+    """<!--more--> は表示に現れないため，区切り行の有無を左右しない．
+
+    マーカーを除いた並びで余白を決め，区切り行はマーカーの手前へ置く．
+    """
+    spacer = "\n　  \n"
+    without = transform_hatena_body(f"{before}\n\n{after}")
+    marked = transform_hatena_body(f"{before}\n\n<!--more-->\n\n{after}")
+    assert (spacer in marked) == (spacer in without)
+    if spacer in marked:
+        assert "\n\n　  \n\n<!--more-->\n\n" in marked
+
+
+def test_transform_hatena_body_more_with_inner_spaces() -> None:
+    """空白入りの <!-- more --> も同じマーカーとして扱い，二重挿入しない．"""
+    body = "導入．\n\n<!-- more -->\n\n## 見出し"
+    assert transform_hatena_body(body, insert_more=True) == (
+        "導入．  \n\n　  \n\n<!-- more -->\n\n## 見出し\n"
+    )
+
+
+def test_transform_hatena_body_more_after_heading_adds_no_spacer() -> None:
+    """見出し直後の <!--more--> では，見出し→本文と同じく区切り行を挟まない．"""
+    body = "## 見出し\n\n<!--more-->\n\n本文．"
+    assert transform_hatena_body(body) == (
+        "## 見出し\n\n<!--more-->\n\n本文．  \n"
+    )
+
+
+def test_transform_hatena_body_more_at_end_adds_no_spacer() -> None:
+    """末尾の <!--more--> の手前には区切り行を挟まない．"""
+    assert transform_hatena_body("本文．\n\n<!--more-->") == (
+        "本文．  \n\n<!--more-->\n"
+    )
+
+
+@pytest.mark.parametrize("block", ["> 引用", "| a |\n|---|\n| 1 |", "```\ncode\n```", "<div>x</div>"])
+def test_transform_hatena_body_spacer_between_any_body_and_heading(block: str) -> None:
+    """引用・表・コード・HTML で終わる本文から見出しへの境界にも区切り行を挟む．"""
+    assert transform_hatena_body(f"{block}\n\n## 見出し") == (
+        f"{block}\n\n　  \n\n## 見出し\n"
+    )
+
+
+def test_transform_hatena_body_no_spacer_between_headings() -> None:
+    """見出しが続く境界には区切り行を挟まない．"""
+    assert transform_hatena_body("## 親\n\n### 子") == "## 親\n\n### 子\n"
 
 
 def test_transform_hatena_body_more_skipped_without_heading() -> None:
@@ -1758,7 +1811,7 @@ def test_transform_hatena_body_more_after_dropped_intro_heading() -> None:
     """導入見出しを落とした後の最初の h2 の直前へ挿入する．"""
     body = "## 導入\n\n導入本文．\n\n## 節\n\n節本文．"
     assert transform_hatena_body(body, insert_more=True) == (
-        "導入本文．  \n\n<!--more-->\n\n## 節\n\n節本文．  \n"
+        "導入本文．  \n\n　  \n\n<!--more-->\n\n## 節\n\n節本文．  \n"
     )
 
 
@@ -1766,7 +1819,7 @@ def test_transform_hatena_body_more_before_heading_with_attached_body() -> None:
     """見出し直後に空行が無い（見出しと本文が同一ブロック）場合も h2 を検出して挿入する．"""
     body = "導入本文．\n\n## 見出し\n節本文．"
     assert transform_hatena_body(body, insert_more=True) == (
-        "導入本文．  \n\n<!--more-->\n\n## 見出し\n節本文．\n"
+        "導入本文．  \n\n　  \n\n<!--more-->\n\n## 見出し\n節本文．\n"
     )
 
 
@@ -1821,7 +1874,7 @@ def test_publish_draft_inserts_more_by_default(
     body_xml = sent["body"].decode("utf-8")
     # 送信 XML では本文が html.escape される（はてな受信時に復元される）ため，
     # マーカーはエスケープ形で載る．
-    assert "&lt;!--more--&gt;\n\n## 見出し" in body_xml
+    assert "\n\n　  \n\n&lt;!--more--&gt;\n\n## 見出し" in body_xml
 
 
 def test_publish_draft_more_opt_out_via_frontmatter(

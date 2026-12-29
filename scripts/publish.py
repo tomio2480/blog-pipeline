@@ -138,6 +138,9 @@ _INTRO_HEADING_TITLES = {"導入", "はじめに"}
 # 挿入し，一覧では導入までを表示させる運用を自動化する（`insert_more` で有効化）．
 _MORE_MARKER = "<!--more-->"
 
+# 手書きの `<!-- more -->` のように，内側へ空白を入れた形も同じマーカーとみなす．
+_MORE_PATTERN = re.compile(r"<!--\s*more\s*-->")
+
 # frontmatter のスカラーは `parse_frontmatter` が文字列で返す．真偽フラグの否定値と
 # して解釈する語（小文字化して比較）．該当時のみ既定有効の挙動を無効化する．
 _FALSE_FLAG_VALUES = frozenset({"false", "no", "off", "0"})
@@ -850,12 +853,17 @@ def _split_body_blocks(body: str) -> list[str]:
 
 
 def _classify_block(block: str) -> str:
-    """ブロックの種別（prose / link / image / heading / list / verbatim）を返す．
+    """ブロックの種別を返す．
+
+    種別は prose / link / image / heading / list / more / verbatim のいずれか．
 
     種別は本文整形と境界の余白判定に使う．prose は段落結合，link は埋め込み化の
     対象とする．heading・list は余白判定で他と区別するため種別を分ける．image は
     後段の画像処理へ委ねる．コードフェンス・引用・HTML・表は verbatim として残す．
+    more は「続きを読む」のマーカーで，表示に現れないため余白判定では無視する．
     """
+    if _MORE_PATTERN.fullmatch(block.strip()):
+        return "more"
     first = block.split("\n", 1)[0].lstrip()
     if first.startswith("```") or first.startswith("~~~"):
         return "verbatim"
@@ -913,13 +921,13 @@ def _insert_more_block(blocks: list[str]) -> list[str]:
     はてなブログの「続きを読む」を導入直後へ入れる手作業を自動化する．対象は
     `_drop_intro_heading` 適用後の最初の h2 で，その手前に導入本文がある場合のみ
     挿入する．先頭がいきなり h2（導入本文が無い）・h2 が無い・既にマーカーを含む
-    場合は挿入しない（冪等）．挿入したマーカーは verbatim として後段でそのまま残る．
+    場合は挿入しない（冪等）．挿入したマーカーは more として後段でそのまま残る．
 
     見出し判定は `_classify_block` と同じく各ブロックの先頭行で行う．見出し直後に
     空行が無く本文が同じブロックに続く（`## 見出し\n本文`）場合も取りこぼさない．
     コードフェンス内の `#` 行は `_classify_block` が verbatim と分類するため拾わない．
     """
-    if any(_MORE_MARKER in b for b in blocks):
+    if any(_MORE_PATTERN.search(b) for b in blocks):
         return blocks
     for index, block in enumerate(blocks):
         if _classify_block(block) != "heading":
@@ -936,11 +944,14 @@ def _insert_more_block(blocks: list[str]) -> list[str]:
 def _needs_spacer(prev: str, nxt: str) -> bool:
     """ブロック境界へ区切り行（`_PARAGRAPH_SPACER`）を挟むかどうかを判定する．
 
-    段落どうし・段落から見出しへの境界，および箇条書き・リスト・埋め込み
-    （カード型リンク）・画像の前後へ余白を入れる．見出しから本文への境界
-    （タイトルと直後の本文）など，余白が不要な箇所では挟まない．
+    段落どうし・本文から見出しへの境界，および箇条書き・リスト・埋め込み
+    （カード型リンク）・画像の前後へ余白を入れる．引用・表・コードフェンス・
+    HTML で終わる場合も本文とみなす．見出しから本文への境界（タイトルと
+    直後の本文）や見出しどうしなど，余白が不要な箇所では挟まない．
     """
-    if prev == "prose" and nxt in {"prose", "heading"}:
+    if nxt == "heading":
+        return prev != "heading"
+    if prev == "prose" and nxt == "prose":
         return True
     media = {"list", "link", "image"}
     return prev in media or nxt in media
@@ -958,6 +969,8 @@ def transform_hatena_body(body: str, *, insert_more: bool = False) -> str:
     段落から見出しへの境界，および箇条書き・リスト・埋め込み・画像の前後では，
     Markdown の解釈を保つため区切り行を前後の空行で囲む．見出しから本文への
     境界など余白が不要な箇所では，区切り行を挟まず空行のみで区切る．
+    「続きを読む」のマーカーは表示に現れないため，それを除いた並びで余白を
+    決め，区切り行はマーカーの手前へ置く．
 
     単独行のリンク（Markdown リンクまたは裸 URL）はカード型とみなし，はてなの
     埋め込み記法 `[URL:embed:cite]` へ変換する．文中のインラインリンクは対象外．
@@ -981,7 +994,15 @@ def transform_hatena_body(body: str, *, insert_more: bool = False) -> str:
     parts = [rendered[0]]
     for i in range(1, len(rendered)):
         prev, nxt = kinds[i - 1], kinds[i]
-        if prev == "prose" and nxt == "prose":
+        if nxt == "more":
+            # マーカーの次に来る本文や見出しとの境界とみなす．末尾なら余白は無い．
+            nxt = next((k for k in kinds[i + 1 :] if k != "more"), "more")
+            needs_spacer = "more" not in (prev, nxt) and _needs_spacer(prev, nxt)
+            parts.append(f"\n\n{_PARAGRAPH_SPACER}\n\n" if needs_spacer else "\n\n")
+        elif prev == "more":
+            # 余白はマーカーの手前へ置いたため，ここでは空行だけで区切る．
+            parts.append("\n\n")
+        elif prev == "prose" and nxt == "prose":
             # 段落どうしは空行を挟まず，区切り行で連結して 1 つの段落塊に保つ．
             parts.append(f"\n{_PARAGRAPH_SPACER}\n")
         elif _needs_spacer(prev, nxt):
