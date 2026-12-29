@@ -56,6 +56,22 @@ def test_parse_memo_frontmatter_only_has_empty_body() -> None:
     assert body == ""
 
 
+def test_parse_memo_empty_frontmatter_returns_only_body() -> None:
+    assert parse_memo("---\n---\n本文．") == ({}, "本文．")
+    assert parse_memo("---\n---") == ({}, "")
+
+
+def test_parse_memo_keeps_horizontal_rule_after_empty_frontmatter() -> None:
+    # 本文冒頭が YAML として読めても，水平線までの内容をメタデータにしない．
+    body = "見出し: 例\r\n\r\n---\r\n\r\n後半．"
+    assert parse_memo("---\r\n---\r\n" + body) == ({}, body)
+
+
+def test_parse_memo_requires_closing_delimiter_on_its_own_line() -> None:
+    text = "---\ntags: []\n---本文．"
+    assert parse_memo(text) == ({}, text)
+
+
 def test_parse_memo_raises_on_malformed_frontmatter() -> None:
     # インデント不正で YAML パースに失敗する例．無言で本文扱いにせず明示エラーとする
     text = "---\ntags: [PHP\n  bad: : :\n---\n\n本文．"

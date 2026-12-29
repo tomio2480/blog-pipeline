@@ -166,6 +166,7 @@ python scripts/build_material.py \
 出力は `parse_enex.py` と同一の 2 セクション構成（🗒️ 人間メモ／🗣️ 生の文字起こし）となる．
 `note_title` と `created` は人間メモのファイル名 stem から導出する．
 人間メモがフロントマターを持つ場合は `tags` 等を引き継ぐ．
+冒頭に `---` だけの行が 2 行続く場合は，空のフロントマターとして扱う．
 フロントマターの `source` は `audio` で固定する．
 人間メモと文字起こしのファイル名 stem が異なる場合は `--allow-mismatched-basename` を付ける．
 
